@@ -1,0 +1,17 @@
+{
+  "name": "ipv6-ddns-updater",
+  "version": "1.0.0",
+  "description": "Cloudflare Worker to update IPv6 DNS from MikroTik DDNS",
+  "main": "src/index.js",
+  "scripts": {
+    "deploy": "wrangler deploy",
+    "dev": "wrangler dev",
+    "tail": "wrangler tail"
+  },
+  "keywords": ["cloudflare", "worker", "ddns", "ipv6", "mikrotik"],
+  "author": "",
+  "license": "MIT",
+  "devDependencies": {
+    "wrangler": "^3.0.0"
+  }
+}

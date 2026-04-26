@@ -1,0 +1,12 @@
+name = "ipv6-ddns-updater"
+main = "src/index.js"
+compatibility_date = "2024-01-01"
+
+# Cron trigger - runs every 15 minutes
+[triggers]
+crons = ["*/15 * * * *"]
+
+# Environment variables (set these with: wrangler secret put VARIABLE_NAME)
+# CF_API_TOKEN - Your Cloudflare API token
+# CF_ZONE_ID - Your Cloudflare Zone ID
+# SITES - JSON array of sites to update, format: [{"mikrotik":"host1.net","cloudflare":"vpn1.example.com"},...]
