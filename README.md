@@ -1,83 +1,76 @@
-# Cloudflare Worker - IPv6 DDNS Updater
+# cf-ddns-bridge
 
-Serverless solution that runs on Cloudflare Workers with Cron Triggers to automatically update your Cloudflare DNS with IPv6 addresses from MikroTik Cloud DDNS.
+Cloudflare Worker that bridges **MikroTik Cloud DDNS → Cloudflare DNS** for IPv6.
+It reads the current IPv6 of one or more MikroTik Cloud DDNS hostnames and keeps the matching Cloudflare `AAAA` records in sync on a cron schedule. Multi-site in a single worker.
 
 ## Features
 
-- Runs every 5 minutes automatically via Cloudflare Cron Triggers
-- Uses DNS over HTTPS (no external dependencies)
-- Completely serverless (no server to maintain)
-- Free tier: 100,000 requests/day (more than enough)
-- Can be manually triggered via HTTP request
-- Detailed logging for debugging
+- Multi-site: any number of mikrotik → cloudflare mappings via a single `SITES` JSON secret
+- Runs on a Cloudflare Cron Trigger (default: every 15 minutes)
+- Uses DNS over HTTPS to resolve the MikroTik hostname (no extra deps)
+- Manual trigger via HTTP request — returns per-site results and structured logs
+- Fully serverless, fits comfortably in the Workers free tier
 
 ## Prerequisites
 
-1. Cloudflare account (free tier works)
-2. Node.js and npm installed
-3. Domain managed by Cloudflare
+1. Cloudflare account with the target zone(s) on it
+2. Node.js + npm
+3. One or more MikroTik routers with Cloud DDNS enabled and reachable over IPv6
 
 ## Setup
 
-### 1. Install Wrangler CLI
+### 1. Install Wrangler
 
 ```bash
 npm install -g wrangler
 ```
 
-### 2. Login to Cloudflare
+### 2. Login
 
 ```bash
 wrangler login
 ```
 
-This will open a browser window to authenticate.
-
-### 3. Install Dependencies
+### 3. Install dependencies
 
 ```bash
-cd cloudflare-worker
 npm install
 ```
 
-### 4. Configure Environment Variables
+### 4. Configure secrets
 
-Set your secrets (these are encrypted and stored securely):
+The worker reads three secrets. Set them with `wrangler secret put`:
 
 ```bash
-# Your Cloudflare API Token (with DNS edit permissions)
+# Cloudflare API token with "Zone : DNS : Edit" on the target zone
 wrangler secret put CF_API_TOKEN
 
-# Your MikroTik Cloud DDNS hostname
-wrangler secret put MIKROTIK_DDNS
-
-# Your Cloudflare Zone ID
+# Zone ID of the Cloudflare zone that holds the AAAA records
 wrangler secret put CF_ZONE_ID
 
-# The DNS record name you want to update (e.g., vpn.example.com)
-wrangler secret put CF_RECORD_NAME
+# JSON array of mikrotik → cloudflare mappings (see format below)
+wrangler secret put SITES
 ```
 
-When prompted, enter each value.
+#### `SITES` format
 
-#### Getting Your Values:
+A JSON array of objects, each with a `mikrotik` (source DDNS hostname) and a `cloudflare` (target DNS record name) field:
 
-**CF_API_TOKEN:**
-1. Go to https://dash.cloudflare.com/profile/api-tokens
-2. Create Token → Use "Edit zone DNS" template
-3. Permissions: Zone > DNS > Edit
-4. Zone Resources: Include > Specific zone > [Your domain]
+```json
+[
+  {"mikrotik": "hostname1.sn.mynetname.net", "cloudflare": "vpn1.example.com"},
+  {"mikrotik": "hostname2.sn.mynetname.net", "cloudflare": "vpn2.example.com"}
+]
+```
 
-**CF_ZONE_ID:**
-1. Go to Cloudflare dashboard
-2. Select your domain
-3. Copy "Zone ID" from the right sidebar
+When `wrangler secret put SITES` prompts, paste the JSON on a single line. See [`.env.example`](./.env.example) for a template.
 
-**MIKROTIK_DDNS:**
-- Your MikroTik Cloud DDNS hostname (e.g., `mynetname.net`)
+#### Where to find the values
 
-**CF_RECORD_NAME:**
-- Full DNS name to create/update (e.g., `vpn.example.com`)
+- **CF_API_TOKEN** — https://dash.cloudflare.com/profile/api-tokens → *Create Token* → "Edit zone DNS" template, scoped to your zone.
+- **CF_ZONE_ID** — Cloudflare dashboard → your domain → right sidebar → *Zone ID*.
+- **mikrotik hostname** — On the router: `/ip cloud print` (the `dns-name` field). Make sure IPv6 is enabled in `/ip cloud`.
+- **cloudflare record name** — Whatever FQDN you want to point at the router (e.g. `vpn1.example.com`). The worker will create the `AAAA` record if it doesn't exist.
 
 ### 5. Deploy
 
@@ -85,201 +78,153 @@ When prompted, enter each value.
 npm run deploy
 ```
 
-That's it! The worker is now deployed and will run every 5 minutes.
+The cron trigger starts firing immediately on the schedule defined in `wrangler.toml`.
 
 ## Usage
 
-### Automatic Execution
+### Automatic
 
-The worker runs automatically every 5 minutes via Cron Trigger. No action needed.
+The cron trigger in `wrangler.toml` fires every 15 minutes by default and updates every site in `SITES`.
 
-### Manual Trigger
+### Manual trigger
 
-You can manually trigger the worker by visiting its URL:
+Hit the worker URL to force an update and see per-site results:
 
 ```bash
-# Get your worker URL after deployment
-curl https://ipv6-ddns-updater.YOUR_SUBDOMAIN.workers.dev
+curl https://ipv6-ddns-updater.<your-subdomain>.workers.dev
 ```
 
-Response example:
+Example response:
+
 ```json
 {
   "success": true,
-  "action": "updated",
-  "oldIp": "2001:db8::1",
-  "newIp": "2001:db8::2",
-  "duration": 1234,
-  "log": [
+  "totalSites": 2,
+  "successCount": 2,
+  "duration": 812,
+  "results": [
     {
-      "timestamp": "2026-03-04T10:30:00.000Z",
-      "level": "INFO",
-      "message": "Querying IPv6 address from mynetname.net..."
+      "mikrotik": "hostname1.sn.mynetname.net",
+      "cloudflare": "vpn1.example.com",
+      "success": true,
+      "action": "no_change",
+      "ipv6": "2001:db8::1",
+      "log": [ /* structured log entries */ ]
+    },
+    {
+      "mikrotik": "hostname2.sn.mynetname.net",
+      "cloudflare": "vpn2.example.com",
+      "success": true,
+      "action": "updated",
+      "oldIp": "2001:db8::a",
+      "newIp": "2001:db8::b",
+      "log": [ /* ... */ ]
     }
   ]
 }
 ```
 
-### View Logs
+`action` values: `created` (record didn't exist), `updated` (IP changed), `no_change` (already current).
 
-Watch real-time logs:
+### Logs
 
 ```bash
 npm run tail
 ```
 
-Or view logs in Cloudflare dashboard:
-1. Go to Workers & Pages
-2. Select your worker
-3. Click "Logs" tab
-
-## Monitoring
-
-### Check Cron Trigger Status
-
-```bash
-wrangler deployments list
-```
-
-### View Execution History
-
-In Cloudflare dashboard:
-1. Workers & Pages → Your worker
-2. Metrics tab shows execution count, errors, duration
-
-### Set Up Alerts (Optional)
-
-You can set up Cloudflare notifications for worker failures:
-1. Notifications → Add
-2. Select "Workers" event type
-3. Configure email/webhook
+Or in the dashboard: *Workers & Pages → your worker → Logs*.
 
 ## Customization
 
-### Change Cron Schedule
+### Cron schedule
 
 Edit `wrangler.toml`:
 
 ```toml
-# Every 5 minutes (default)
-crons = ["*/5 * * * *"]
-
-# Every 10 minutes
-crons = ["*/10 * * * *"]
-
-# Every hour
-crons = ["0 * * * *"]
-
-# Every 30 minutes
-crons = ["*/30 * * * *"]
+[triggers]
+crons = ["*/15 * * * *"]   # default: every 15 minutes
+# crons = ["*/5 * * * *"]  # every 5 minutes
+# crons = ["0 * * * *"]    # hourly
 ```
 
-Then redeploy:
-```bash
-npm run deploy
-```
+Then `npm run deploy`.
 
-### Change DNS TTL
+### DNS TTL
 
-Edit `src/index.js` and change `ttl: 120` to your desired value (in seconds).
+Edit `src/index.js` — the `ttl` field on the create/update payloads (default `120` seconds).
 
-## Troubleshooting
+### Add or remove sites
 
-### Worker not executing
-
-Check cron trigger status:
-```bash
-wrangler deployments list
-```
-
-Verify in dashboard: Workers & Pages → Your worker → Triggers tab
-
-### DNS not updating
-
-1. Check logs: `npm run tail`
-2. Manually trigger: `curl https://your-worker.workers.dev`
-3. Verify secrets are set: `wrangler secret list`
-
-### "Missing required environment variables"
-
-Set all secrets:
-```bash
-wrangler secret put CF_API_TOKEN
-wrangler secret put MIKROTIK_DDNS
-wrangler secret put CF_ZONE_ID
-wrangler secret put CF_RECORD_NAME
-```
-
-### "Failed to resolve IPv6 address"
-
-Test DNS resolution:
-```bash
-dig AAAA +short mynetname.net
-```
-
-Ensure MikroTik Cloud DDNS is working and has IPv6 enabled.
-
-### Cloudflare API errors
-
-- Verify API token has correct permissions
-- Check Zone ID is correct
-- Ensure token hasn't expired
-
-## Cost
-
-Cloudflare Workers Free Tier:
-- 100,000 requests/day
-- 10ms CPU time per request
-
-Running every 5 minutes = 288 executions/day
-
-This is well within the free tier. You won't be charged anything.
+Re-run `wrangler secret put SITES` with the new JSON. No code change or redeploy needed.
 
 ## Development
 
-### Local Testing
+Local dev server:
 
 ```bash
 npm run dev
 ```
 
-This starts a local development server. Visit http://localhost:8787 to test.
+For local runs, secrets can be supplied via a `.dev.vars` file (gitignored) instead of `wrangler secret put`.
 
-### Update Worker
+## Troubleshooting
 
-After making changes:
+**Worker not firing**
 ```bash
-npm run deploy
+wrangler deployments list
+```
+Verify in the dashboard: *Workers & Pages → your worker → Triggers*.
+
+**`Missing required environment variables`**
+All three secrets must be set:
+```bash
+wrangler secret list
+```
+You should see `CF_API_TOKEN`, `CF_ZONE_ID`, `SITES`.
+
+**`Invalid SITES JSON format`**
+The `SITES` secret must parse as a JSON array. Validate with `jq` before pasting:
+```bash
+echo '[{"mikrotik":"...","cloudflare":"..."}]' | jq .
 ```
 
-### Delete Worker
-
+**`Failed to resolve IPv6 address`**
+The mikrotik hostname has no `AAAA` record at the moment. Confirm IPv6 is up on the router and DDNS is publishing it:
 ```bash
-wrangler delete
+dig AAAA +short hostname1.sn.mynetname.net
 ```
 
-## How It Works
+**Cloudflare API errors**
+- Token must have `Zone : DNS : Edit` on the target zone
+- `CF_ZONE_ID` must match the zone that contains the `cloudflare` record names in `SITES`
+- All `cloudflare` record names in `SITES` must belong to that single zone (the worker uses one zone ID for every site)
 
-1. Cron trigger fires every 5 minutes
-2. Worker queries IPv6 from MikroTik DDNS using DNS over HTTPS
-3. Worker fetches current Cloudflare DNS record
-4. If IPv6 changed, worker updates Cloudflare DNS
-5. Logs are sent to Cloudflare dashboard
+## How it works
+
+1. Cron trigger (or HTTP request) invokes the worker
+2. For each entry in `SITES`:
+   1. Resolves the `mikrotik` hostname via Cloudflare DNS-over-HTTPS (`AAAA`)
+   2. Fetches the matching `cloudflare` record from the Cloudflare API
+   3. Creates it if missing, updates it if the IP changed, otherwise no-ops
+3. Returns aggregated per-site results and structured logs
 
 ## Security
 
-- API tokens are stored as encrypted secrets
-- Worker runs in Cloudflare's secure environment
-- No credentials in code or version control
-- DNS queries use HTTPS
+- Secrets live in Cloudflare's encrypted secret store; nothing sensitive is checked into the repo
+- `.env` and `.dev.vars` are gitignored — only `.env.example` is tracked
+- DNS-over-HTTPS and the Cloudflare API are both TLS
 
-## MikroTik WireGuard Configuration
+## MikroTik WireGuard usage
 
-Once deployed, update your WireGuard peer to use the Cloudflare DNS name:
+Once a site is in sync, point WireGuard peers at the Cloudflare name instead of the mikrotik DDNS one:
 
 ```routeros
 /interface/wireguard/peers
-set [find name="peer-name"] endpoint-address=vpn.example.com endpoint-port=51820
+set [find name="peer-name"] endpoint-address=vpn1.example.com endpoint-port=51820
 ```
 
-The peer will now resolve to the IPv6 address maintained by the worker.
+The peer resolves to whatever IPv6 the worker last wrote.
+
+## License
+
+MIT
